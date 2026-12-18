@@ -5,10 +5,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.LocalFireDepartment
-import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -31,7 +31,6 @@ fun DashboardScreen(
     val stockMap = remember(stocks) { stocks.associateBy { it.ticker } }
     val ownedTickers = remember(portfolioItems) { portfolioItems.map { it.ticker }.toSet() }
 
-    // Stocks NOT owned by user, sorted by momentum / attractiveness
     val attractiveOpportunities = remember(stocks, ownedTickers) {
         stocks.filter { it.ticker !in ownedTickers && it.changePercent >= 0 }
     }
@@ -90,7 +89,7 @@ fun DashboardScreen(
                             )
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
-                                    imageVector = Icons.Default.TrendingUp,
+                                    imageVector = Icons.AutoMirrored.Filled.TrendingUp,
                                     contentDescription = null,
                                     tint = Color(0xFF2E7D32)
                                 )
@@ -146,7 +145,6 @@ fun DashboardScreen(
                 }
             }
 
-            // Oportunidades / Ações Atrativas que Não Tenho
             if (attractiveOpportunities.isNotEmpty()) {
                 item {
                     Card(
