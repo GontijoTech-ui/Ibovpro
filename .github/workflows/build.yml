@@ -22,6 +22,44 @@ jobs:
         java-version: '17'
         cache: 'gradle'
 
+    - name: Generate Debug Keystore
+      run: |
+        keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+
+    - name: Create google-services.json if missing
+      run: |
+        if [ ! -f app/google-services.json ]; then
+          echo '{
+            "project_info": {
+              "project_number": "548862383564",
+              "project_id": "gen-lang-client-0887692135",
+              "storage_bucket": "gen-lang-client-0887692135.firebasestorage.app"
+            },
+            "client": [
+              {
+                "client_info": {
+                  "mobilesdk_app_id": "1:548862383564:android:2047d7d93a4ceb69997969",
+                  "android_client_info": {
+                    "package_name": "com.aistudio.ibovsmart.xqvza"
+                  }
+                },
+                "oauth_client": [],
+                "api_key": [
+                  {
+                    "current_key": "AIzaSyAIyLKpDTnFW2rMwzDH4xFANVNEbfsKlFQ"
+                  }
+                ],
+                "services": {
+                  "appinvite_service": {
+                    "other_platform_oauth_client": []
+                  }
+                }
+              }
+            ],
+            "configuration_version": "1"
+          }' > app/google-services.json
+        fi
+
     - name: Generate Gradle 9.3.1 Wrapper
       run: gradle wrapper --gradle-version 9.3.1
 
