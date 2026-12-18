@@ -1,0 +1,195 @@
+package com.example.ui.ai
+
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.model.OptionsStrategyResponse
+import com.example.data.model.StrategyItem
+import com.google.firebase.Firebase
+import com.google.firebase.ai.GenerativeModel
+import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.ServerException
+import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
+
+private const val TAG = "AiStrategistViewModel"
+private const val PRIMARY_TIMEOUT_MS = 25_000L
+private const val FALLBACK_TIMEOUT_MS = 35_000L
+
+private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
+private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
+private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
+    "unavailable", "overloaded", "high demand", "resource exhausted",
+    "resource_exhausted", "quota", "rate limit", "too many requests", "deadline exceeded"
+)
+
+sealed interface AiUiState {
+    data object Idle : AiUiState
+    data object Loading : AiUiState
+    data class Success(val data: OptionsStrategyResponse) : AiUiState
+    data class Error(val message: String) : AiUiState
+}
+
+class AiStrategistViewModel : ViewModel() {
+
+    private val optionsSchema = Schema.obj(
+        properties = mapOf(
+            "ticker" to Schema.string(description = "Ticker da ação na B3"),
+            "currentPrice" to Schema.double(description = "Preço atual simulado"),
+            "volatility" to Schema.double(description = "Volatilidade implícita atual em percentual"),
+            "relevantFactsSummary" to Schema.string(description = "Interpretação detalhada dos fatos relevantes e cenário macro"),
+            "strategies" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "horizon" to Schema.string(description = "Horizonte: Day Trade, Médio Prazo, ou Longo Prazo"),
+                        "strategyName" to Schema.string(description = "Nome da estratégia de opções (Calls e Puts)"),
+                        "optionType" to Schema.string(description = "CALL ou PUT"),
+                        "strikePrice" to Schema.double(description = "Preço de exercício (Strike)"),
+                        "expiration" to Schema.string(description = "Vencimento estimado"),
+                        "estimatedCostOrCredit" to Schema.string(description = "Custo ou Crédito estimado por lote"),
+                        "maxGain" to Schema.string(description = "Lucro máximo projetado"),
+                        "maxLoss" to Schema.string(description = "Prejuízo máximo estimado"),
+                        "educationalRationale" to Schema.string(description = "Fundamentação pedagógica detalhada com base na volatilidade"),
+                        "riskLevel" to Schema.string(description = "Baixo, Moderado ou Alto")
+                    )
+                ),
+                description = "Exatamente 3 estratégias: Day Trade, Médio Prazo e Longo Prazo"
+            )
+        )
+    )
+
+    private fun createModel(level: ThinkingLevel): GenerativeModel =
+        Firebase.ai.generativeModel(
+            modelName = if (level == ThinkingLevel.LOW) "gemini-4-hydrogen" else "gemini-3.5-flash-lite",
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = optionsSchema
+                maxOutputTokens = 4096
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = level
+                }
+            }
+        )
+
+    private val primaryModel by lazy { createModel(ThinkingLevel.LOW) }
+    private val fallbackModel by lazy { createModel(ThinkingLevel.MINIMAL) }
+
+    private val _uiState = MutableStateFlow<AiUiState>(AiUiState.Idle)
+    val uiState: StateFlow<AiUiState> = _uiState.asStateFlow()
+
+    private fun isTransientAiFailure(e: Exception): Boolean {
+        if (e is RequestTimeoutException || e is QuotaExceededException) return true
+        if (e is ServerException) {
+            val message = e.message.orEmpty().lowercase()
+            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) return false
+            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
+                TRANSIENT_SERVER_ERROR_PHRASES.any { it in message }
+        }
+        return false
+    }
+
+    private suspend fun <T> runWithFallback(block: suspend (GenerativeModel) -> T): T {
+        try {
+            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primaryModel) }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Primary model timed out; falling back", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isTransientAiFailure(e)) throw e
+            Log.w(TAG, "Primary model hit transient error; falling back", e)
+        }
+        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackModel) }
+    }
+
+    fun generateStrategies(ticker: String, currentPrice: Double, volatility: Double, companyName: String) {
+        viewModelScope.launch {
+            _uiState.value = AiUiState.Loading
+            try {
+                val prompt = """
+                    Atue como um estrategista financeiro sênior especializado no mercado de opções da B3 (Ibovespa).
+                    Analise o ativo $ticker ($companyName), cotado a R$ $currentPrice com volatilidade implícita de $volatility%.
+                    Forme exatamente 3 estratégias educacionais avançadas de Opções (Calls e Puts):
+                    1. Day Trade (Curto Prazo, alta volatilidade/momentum)
+                    2. Médio Prazo (Swing trade, direcional ou trava)
+                    3. Longo Prazo (Hedge, proteção de carteira, Put protetora ou Collar)
+                    
+                    Inclua interpretação profissional de fatos relevantes recentes para este ativo na B3.
+                    Retorne estritamente em JSON válido conforme o schema.
+                """.trimIndent()
+
+                val jsonString = runWithFallback { model ->
+                    val buffer = StringBuilder()
+                    model.generateContentStream(prompt).collect { chunk ->
+                        buffer.append(chunk.text.orEmpty())
+                    }
+                    buffer.toString()
+                }
+
+                if (jsonString.isBlank()) {
+                    _uiState.value = AiUiState.Error("A IA retornou uma resposta vazia.")
+                    return@launch
+                }
+
+                val json = JSONObject(jsonString)
+                val resTicker = json.optString("ticker", ticker)
+                val resPrice = json.optDouble("currentPrice", currentPrice)
+                val resVol = json.optDouble("volatility", volatility)
+                val summary = json.optString("relevantFactsSummary", "Fatos relevantes interpretados com sucesso para $ticker.")
+                
+                val strategiesArray = json.getJSONArray("strategies")
+                val strategiesList = mutableListOf<StrategyItem>()
+                for (i in 0 until strategiesArray.length()) {
+                    val sObj = strategiesArray.getJSONObject(i)
+                    strategiesList.add(
+                        StrategyItem(
+                            horizon = sObj.optString("horizon", "Médio Prazo"),
+                            strategyName = sObj.optString("strategyName", "Estratégia Educacional"),
+                            optionType = sObj.optString("optionType", "CALL"),
+                            strikePrice = sObj.optDouble("strikePrice", currentPrice),
+                            expiration = sObj.optString("expiration", "30 dias"),
+                            estimatedCostOrCredit = sObj.optString("estimatedCostOrCredit", "R$ 0,50"),
+                            maxGain = sObj.optString("maxGain", "Ilimitado"),
+                            maxLoss = sObj.optString("maxLoss", "Limitado ao prêmio"),
+                            educationalRationale = sObj.optString("educationalRationale", "Análise baseada na volatilidade atual."),
+                            riskLevel = sObj.optString("riskLevel", "Moderado")
+                        )
+                    )
+                }
+
+                _uiState.value = AiUiState.Success(
+                    OptionsStrategyResponse(
+                        ticker = resTicker,
+                        currentPrice = resPrice,
+                        volatility = resVol,
+                        relevantFactsSummary = summary,
+                        strategies = strategiesList
+                    )
+                )
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "AI generation timed out", e)
+                _uiState.value = AiUiState.Error("Tempo limite esgotado ao gerar estratégias. Tente novamente.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "AI generation failed", e)
+                _uiState.value = AiUiState.Error(e.localizedMessage ?: "Falha ao gerar estratégias de opções com IA.")
+            }
+        }
+    }
+}

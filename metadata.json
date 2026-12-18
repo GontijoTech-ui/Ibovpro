@@ -1,0 +1,6 @@
+{
+  "name": "IbovSmart Pro",
+  "description": "IbovSmart Pro: Acompanhamento da Ibovespa em tempo real, carteira de ativos, gráficos, alertas de preço e estrategista de opções com Inteligência Artificial Gemini.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
