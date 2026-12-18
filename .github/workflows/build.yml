@@ -20,9 +20,10 @@ jobs:
         java-version: '17'
         cache: 'gradle'
 
-    - name: Generate Debug Keystore
+    - name: Generate Keystores
       run: |
         keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+        keytool -genkey -v -keystore my-upload-key.jks -storepass android -alias upload -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Upload,O=Android,C=US"
 
     - name: Create google-services.json if missing
       run: |
