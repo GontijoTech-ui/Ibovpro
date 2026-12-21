@@ -20,36 +20,44 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.StockQuote
 import com.example.ui.ai.AiUiState
 import com.example.ui.ai.AiStrategistViewModel
+import com.example.util.formatBrl
+import com.example.util.formatNumberPtBr
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AiStrategistScreen(
     stocks: List<StockQuote>,
     viewModel: AiStrategistViewModel,
-    initialStock: StockQuote?
+    initialStock: StockQuote?,
+    onResolveLiveQuote: suspend (StockQuote) -> StockQuote
 ) {
     var selectedStock by remember { mutableStateOf(initialStock ?: stocks.firstOrNull()) }
     var expanded by remember { mutableStateOf(false) }
+    val coroutineScope = rememberCoroutineScope()
 
     val aiState by viewModel.uiState.collectAsStateWithLifecycle()
+
+    fun analyzeStock(stock: StockQuote) {
+        coroutineScope.launch {
+            val resolved = onResolveLiveQuote(stock)
+            selectedStock = resolved
+            viewModel.generateStrategies(
+                ticker = resolved.ticker,
+                currentPrice = resolved.currentPrice,
+                volatility = resolved.volatility,
+                companyName = resolved.companyName
+            )
+        }
+    }
 
     LaunchedEffect(initialStock?.ticker) {
         val target = initialStock ?: stocks.firstOrNull() ?: return@LaunchedEffect
         if (selectedStock?.ticker != target.ticker) {
             selectedStock = target
-            viewModel.generateStrategies(
-                ticker = target.ticker,
-                currentPrice = target.currentPrice,
-                volatility = target.volatility,
-                companyName = target.companyName
-            )
+            analyzeStock(target)
         } else if (aiState is AiUiState.Idle) {
-            viewModel.generateStrategies(
-                ticker = target.ticker,
-                currentPrice = target.currentPrice,
-                volatility = target.volatility,
-                companyName = target.companyName
-            )
+            analyzeStock(target)
         }
     }
 
@@ -94,20 +102,19 @@ fun AiStrategistScreen(
                             )
                             ExposedDropdownMenu(
                                 expanded = expanded,
-                                onDismissRequest = { expanded = false }
+                                onDismissRequest = { expanded = false },
+                                modifier = Modifier.heightIn(max = 280.dp)
                             ) {
                                 stocks.forEach { stock ->
                                     DropdownMenuItem(
-                                        text = { Text("${stock.ticker} - ${stock.companyName} (Vol: ${stock.volatility}%)") },
+                                        text = {
+                                            val suffix = if (stock.isLive) " (${formatBrl(stock.currentPrice)})" else ""
+                                            Text("${stock.ticker} - ${stock.companyName}$suffix")
+                                        },
                                         onClick = {
                                             selectedStock = stock
                                             expanded = false
-                                            viewModel.generateStrategies(
-                                                stock.ticker,
-                                                stock.currentPrice,
-                                                stock.volatility,
-                                                stock.companyName
-                                            )
+                                            analyzeStock(stock)
                                         }
                                     )
                                 }
@@ -116,9 +123,7 @@ fun AiStrategistScreen(
 
                         Button(
                             onClick = {
-                                selectedStock?.let {
-                                    viewModel.generateStrategies(it.ticker, it.currentPrice, it.volatility, it.companyName)
-                                }
+                                selectedStock?.let { analyzeStock(it) }
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -172,14 +177,7 @@ fun AiStrategistScreen(
                                 )
                                 Button(
                                     onClick = {
-                                        selectedStock?.let {
-                                            viewModel.generateStrategies(
-                                                it.ticker,
-                                                it.currentPrice,
-                                                it.volatility,
-                                                it.companyName
-                                            )
-                                        }
+                                        selectedStock?.let { analyzeStock(it) }
                                     },
                                     modifier = Modifier.testTag("retry_ai_button")
                                 ) {
@@ -218,7 +216,7 @@ fun AiStrategistScreen(
                                 )
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Text(
-                                    text = "Volatilidade Implícita Atual: ${resp.volatility}% | Preço Ref: R$ ${resp.currentPrice}",
+                                    text = "Volatilidade Histórica (1m): ${formatNumberPtBr(resp.volatility, 1)}% | Preço Ref.: ${formatBrl(resp.currentPrice)}",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.onTertiaryContainer

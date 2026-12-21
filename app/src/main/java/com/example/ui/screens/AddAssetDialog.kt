@@ -8,12 +8,15 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.model.StockQuote
+import com.example.util.formatBrl
+import com.example.util.formatPercent
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -27,6 +30,7 @@ private fun parseBrDecimal(text: String): Double? {
 @Composable
 fun AddAssetDialog(
     stocks: List<StockQuote>,
+    onLookupLiveQuote: (String, (StockQuote?) -> Unit) -> Unit,
     onDismiss: () -> Unit,
     onConfirm: (ticker: String, companyName: String, qty: Double, avgPrice: Double, date: String) -> Unit
 ) {
@@ -36,6 +40,8 @@ fun AddAssetDialog(
 
     var searchQuery by remember { mutableStateOf("") }
     var selectedStock by remember { mutableStateOf<StockQuote?>(null) }
+    var liveLookupQuote by remember { mutableStateOf<StockQuote?>(null) }
+    var isLookingUpQuote by remember { mutableStateOf(false) }
     var customCompanyName by remember { mutableStateOf("") }
     var expanded by remember { mutableStateOf(false) }
     var quantityText by remember { mutableStateOf("100") }
@@ -62,12 +68,35 @@ fun AddAssetDialog(
         stocks.firstOrNull { it.ticker.equals(q, ignoreCase = true) }
     }
 
-    val normalizedTicker = remember(selectedStock, searchQuery) {
+    val normalizedTicker = remember(selectedStock, exactMatch, searchQuery) {
         (selectedStock?.ticker ?: exactMatch?.ticker ?: searchQuery.trim()).uppercase(Locale.ROOT)
     }
 
     val isCustomAsset = remember(selectedStock, exactMatch, normalizedTicker) {
         selectedStock == null && exactMatch == null && normalizedTicker.length >= 4
+    }
+
+    // Automatically fetch the real live price when a valid ticker is selected or typed
+    LaunchedEffect(normalizedTicker) {
+        if (normalizedTicker.length >= 5 && normalizedTicker.all { it.isLetterOrDigit() }) {
+            val existingLive = (selectedStock ?: exactMatch)?.takeIf { it.isLive }
+            if (existingLive != null) {
+                liveLookupQuote = existingLive
+                isLookingUpQuote = false
+            } else {
+                isLookingUpQuote = true
+                onLookupLiveQuote(normalizedTicker) { fetched ->
+                    liveLookupQuote = fetched
+                    isLookingUpQuote = false
+                    if (fetched != null && priceText.isBlank()) {
+                        priceText = String.format(Locale.US, "%.2f", fetched.currentPrice)
+                    }
+                }
+            }
+        } else {
+            liveLookupQuote = null
+            isLookingUpQuote = false
+        }
     }
 
     val parsedQty = parseBrDecimal(quantityText) ?: 0.0
@@ -93,14 +122,11 @@ fun AddAssetDialog(
                             selectedStock = stocks.firstOrNull {
                                 it.ticker.equals(input.trim(), ignoreCase = true)
                             }
-                            if (selectedStock != null && priceText.isBlank()) {
-                                priceText = String.format(Locale.US, "%.2f", selectedStock!!.currentPrice)
-                            }
                             expanded = true
                         },
                         singleLine = true,
                         label = { Text("Pesquisar ativo ou código B3") },
-                        placeholder = { Text("Ex: PETR4, Banco, HGLG11") },
+                        placeholder = { Text("Ex: POMO4, Banco, HGLG11") },
                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                         trailingIcon = {
                             if (searchQuery.isNotEmpty()) {
@@ -108,6 +134,7 @@ fun AddAssetDialog(
                                     onClick = {
                                         searchQuery = ""
                                         selectedStock = null
+                                        liveLookupQuote = null
                                         customCompanyName = ""
                                         expanded = true
                                     }
@@ -143,7 +170,11 @@ fun AddAssetDialog(
                                             style = MaterialTheme.typography.bodyMedium
                                         )
                                         Text(
-                                            text = "${stock.sector} • Ref.: R$ %.2f".format(stock.currentPrice),
+                                            text = if (stock.isLive) {
+                                                "${stock.sector} • Atual: ${formatBrl(stock.currentPrice)}"
+                                            } else {
+                                                stock.sector
+                                            },
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -153,7 +184,9 @@ fun AddAssetDialog(
                                     selectedStock = stock
                                     searchQuery = stock.ticker
                                     customCompanyName = ""
-                                    priceText = String.format(Locale.US, "%.2f", stock.currentPrice)
+                                    if (stock.isLive && priceText.isBlank()) {
+                                        priceText = String.format(Locale.US, "%.2f", stock.currentPrice)
+                                    }
                                     expanded = false
                                 }
                             )
@@ -206,14 +239,26 @@ fun AddAssetDialog(
                     }
                 }
 
-                if (selectedStock != null || exactMatch != null) {
-                    val info = selectedStock ?: exactMatch!!
+                if (isLookingUpQuote) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Buscando cotação atual de $normalizedTicker...",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else if (liveLookupQuote != null) {
+                    val live = liveLookupQuote!!
                     Text(
-                        text = "${info.companyName} • Ref. atual: R$ %.2f".format(info.currentPrice),
+                        text = "${live.companyName} • Atual: ${formatBrl(live.currentPrice)} (${formatPercent(live.changePercent)})",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary
                     )
-                } else if (isCustomAsset) {
+                }
+
+                if (isCustomAsset) {
                     OutlinedTextField(
                         value = customCompanyName,
                         onValueChange = { customCompanyName = it },
@@ -242,7 +287,7 @@ fun AddAssetDialog(
                     onValueChange = { priceText = it },
                     singleLine = true,
                     label = { Text("Preço Médio de Compra (R$)") },
-                    placeholder = { Text("Ex: 38,50") },
+                    placeholder = { Text("Ex: 3,39") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -261,10 +306,11 @@ fun AddAssetDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val match = selectedStock ?: exactMatch
+                    val match = selectedStock ?: exactMatch ?: liveLookupQuote
                     val finalTicker = match?.ticker ?: normalizedTicker
-                    val finalName = match?.companyName
-                        ?: customCompanyName.trim().ifBlank { finalTicker }
+                    val finalName = customCompanyName.trim().ifBlank {
+                        match?.companyName ?: finalTicker
+                    }
                     if (canSubmit) {
                         onConfirm(finalTicker, finalName, parsedQty, parsedPrice, dateText.trim())
                     }

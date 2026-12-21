@@ -10,5 +10,17 @@ data class StockQuote(
     val low: Double,
     val volume: String,
     val volatility: Double,
-    val sector: String
+    val sector: String,
+    val isLive: Boolean = false,
+    val lastUpdatedTime: String = ""
+)
+
+data class IndexQuote(
+    val symbol: String,
+    val name: String,
+    val points: Double,
+    val changePercent: Double,
+    val changePoints: Double,
+    val isLive: Boolean = true,
+    val lastUpdatedTime: String = ""
 )

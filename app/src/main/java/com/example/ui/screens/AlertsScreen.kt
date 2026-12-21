@@ -199,7 +199,7 @@ fun AddAlertDialog(
                             selectedStock = stocks.firstOrNull {
                                 it.ticker.equals(input.trim(), ignoreCase = true)
                             }
-                            if (selectedStock != null && priceText.isBlank()) {
+                            if (selectedStock?.isLive == true && priceText.isBlank()) {
                                 priceText = "%.2f".format(java.util.Locale.US, selectedStock!!.currentPrice)
                             }
                             expanded = true
@@ -221,11 +221,20 @@ fun AddAlertDialog(
                         val visible = filteredStocks.take(15)
                         visible.forEach { stock ->
                             DropdownMenuItem(
-                                text = { Text("${stock.ticker} - ${stock.companyName} (R$ %.2f)".format(stock.currentPrice)) },
+                                text = {
+                                    val label = if (stock.isLive) {
+                                        "${stock.ticker} - ${stock.companyName} (${com.example.util.formatBrl(stock.currentPrice)})"
+                                    } else {
+                                        "${stock.ticker} - ${stock.companyName}"
+                                    }
+                                    Text(label)
+                                },
                                 onClick = {
                                     selectedStock = stock
                                     searchQuery = stock.ticker
-                                    priceText = "%.2f".format(java.util.Locale.US, stock.currentPrice)
+                                    if (stock.isLive) {
+                                        priceText = "%.2f".format(java.util.Locale.US, stock.currentPrice)
+                                    }
                                     expanded = false
                                 }
                             )
