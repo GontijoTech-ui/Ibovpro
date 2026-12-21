@@ -32,7 +32,9 @@ fun DashboardScreen(
     val ownedTickers = remember(portfolioItems) { portfolioItems.map { it.ticker }.toSet() }
 
     val attractiveOpportunities = remember(stocks, ownedTickers) {
-        stocks.filter { it.ticker !in ownedTickers && it.changePercent >= 0 }
+        stocks
+            .filter { it.ticker !in ownedTickers && it.changePercent >= 0 }
+            .sortedByDescending { it.changePercent }
     }
 
     var totalInvested = 0.0

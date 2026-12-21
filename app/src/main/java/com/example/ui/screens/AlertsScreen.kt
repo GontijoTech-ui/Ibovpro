@@ -156,10 +156,32 @@ fun AddAlertDialog(
     onDismiss: () -> Unit,
     onConfirm: (String, Double, String) -> Unit
 ) {
-    var selectedStock by remember { mutableStateOf(stocks.firstOrNull()) }
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedStock by remember { mutableStateOf<StockQuote?>(null) }
     var expanded by remember { mutableStateOf(false) }
-    var priceText by remember { mutableStateOf("40.00") }
+    var priceText by remember { mutableStateOf("") }
     var condition by remember { mutableStateOf("ABOVE") }
+
+    val filteredStocks by remember(stocks, searchQuery) {
+        derivedStateOf {
+            val q = searchQuery.trim()
+            if (q.isBlank()) stocks
+            else stocks.filter {
+                it.ticker.contains(q, ignoreCase = true) ||
+                    it.companyName.contains(q, ignoreCase = true) ||
+                    it.sector.contains(q, ignoreCase = true)
+            }
+        }
+    }
+
+    val exactMatch = remember(stocks, searchQuery) {
+        val q = searchQuery.trim()
+        stocks.firstOrNull { it.ticker.equals(q, ignoreCase = true) }
+    }
+
+    val normalizedTicker = (selectedStock?.ticker ?: exactMatch?.ticker ?: searchQuery.trim()).uppercase()
+    val parsedPrice = priceText.trim().replace(",", ".").toDoubleOrNull() ?: 0.0
+    val canSave = normalizedTicker.isNotBlank() && parsedPrice > 0.0
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -168,26 +190,52 @@ fun AddAlertDialog(
             Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 ExposedDropdownMenuBox(
                     expanded = expanded,
-                    onExpandedChange = { expanded = !expanded }
+                    onExpandedChange = { expanded = it }
                 ) {
                     OutlinedTextField(
-                        value = selectedStock?.ticker ?: "",
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text("Ativo (B3)") },
+                        value = searchQuery,
+                        onValueChange = { input ->
+                            searchQuery = input
+                            selectedStock = stocks.firstOrNull {
+                                it.ticker.equals(input.trim(), ignoreCase = true)
+                            }
+                            if (selectedStock != null && priceText.isBlank()) {
+                                priceText = "%.2f".format(java.util.Locale.US, selectedStock!!.currentPrice)
+                            }
+                            expanded = true
+                        },
+                        singleLine = true,
+                        label = { Text("Pesquisar ativo (B3)") },
+                        placeholder = { Text("Ex: VALE3, Itaú, BOVA11") },
                         trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
-                        modifier = Modifier.menuAnchor().fillMaxWidth()
+                        modifier = Modifier
+                            .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryEditable, enabled = true)
+                            .fillMaxWidth()
+                            .testTag("alert_asset_search_input")
                     )
                     ExposedDropdownMenu(
                         expanded = expanded,
-                        onDismissRequest = { expanded = false }
+                        onDismissRequest = { expanded = false },
+                        modifier = Modifier.heightIn(max = 240.dp)
                     ) {
-                        stocks.forEach { stock ->
+                        val visible = filteredStocks.take(15)
+                        visible.forEach { stock ->
                             DropdownMenuItem(
-                                text = { Text("${stock.ticker} (Atual: R$ ${stock.currentPrice})") },
+                                text = { Text("${stock.ticker} - ${stock.companyName} (R$ %.2f)".format(stock.currentPrice)) },
                                 onClick = {
                                     selectedStock = stock
-                                    priceText = stock.currentPrice.toString()
+                                    searchQuery = stock.ticker
+                                    priceText = "%.2f".format(java.util.Locale.US, stock.currentPrice)
+                                    expanded = false
+                                }
+                            )
+                        }
+                        if (selectedStock == null && exactMatch == null && normalizedTicker.length >= 4) {
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("Usar \"$normalizedTicker\"", color = MaterialTheme.colorScheme.primary) },
+                                onClick = {
+                                    searchQuery = normalizedTicker
                                     expanded = false
                                 }
                             )
@@ -198,7 +246,9 @@ fun AddAlertDialog(
                 OutlinedTextField(
                     value = priceText,
                     onValueChange = { priceText = it },
+                    singleLine = true,
                     label = { Text("Preço Alvo (R$)") },
+                    placeholder = { Text("Ex: 40,00") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -224,11 +274,11 @@ fun AddAlertDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val price = priceText.toDoubleOrNull() ?: 0.0
-                    if (selectedStock != null && price > 0) {
-                        onConfirm(selectedStock!!.ticker, price, condition)
+                    if (canSave) {
+                        onConfirm(normalizedTicker, parsedPrice, condition)
                     }
-                }
+                },
+                enabled = canSave
             ) {
                 Text("Salvar Alerta")
             }
