@@ -253,9 +253,15 @@ class AiStrategistViewModel : ViewModel() {
             } catch (e: Exception) {
                 val diagnostic = extractDiagnosticMessage(e)
                 Log.e(TAG, "AI generation failed: $diagnostic", e)
-                _uiState.value = AiUiState.Error(
+                val userMessage = if ("app check" in diagnostic.lowercase()) {
+                    "Falha na verificação de segurança (Firebase App Check): token inválido para esta instalação. " +
+                        "Isso costuma ocorrer em APKs instalados fora do AI Studio (por exemplo, gerados no GitHub Actions " +
+                        "com uma chave de assinatura temporária diferente da registrada no projeto). " +
+                        "Detalhe técnico: $diagnostic"
+                } else {
                     "Falha ao consultar a IA: $diagnostic"
-                )
+                }
+                _uiState.value = AiUiState.Error(userMessage)
             }
         }
     }

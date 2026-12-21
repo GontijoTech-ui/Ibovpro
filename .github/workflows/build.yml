@@ -31,14 +31,31 @@ jobs:
         java-version: '17'
         cache: 'gradle'
 
-    - name: Generate Keystores
+    - name: Set up Keystores
+      env:
+        KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+        SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
       run: |
+        STORE_PW="${SECRET_STORE_PASSWORD:-android}"
+        KEY_PW="${SECRET_KEY_PASSWORD:-android}"
+        echo "STORE_PASSWORD=$STORE_PW" >> "$GITHUB_ENV"
+        echo "KEY_PASSWORD=$KEY_PW" >> "$GITHUB_ENV"
+
+        if [ -n "$KEYSTORE_BASE64" ]; then
+          echo "Usando keystore persistente das Secrets do GitHub (my-upload-key.jks)..."
+          echo "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > my-upload-key.jks
+        elif [ ! -f my-upload-key.jks ]; then
+          echo "::warning::Secret KEYSTORE_BASE64 não configurada; gerando my-upload-key.jks temporária. A assinatura mudará a cada build e pode causar erro 'Firebase App Check token is invalid'."
+          keytool -genkey -v -keystore my-upload-key.jks -storepass "$STORE_PW" -alias upload -keypass "$KEY_PW" -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Upload,O=Android,C=US"
+        fi
+
         if [ ! -f debug.keystore ]; then
           keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
         fi
-        if [ ! -f my-upload-key.jks ]; then
-          keytool -genkey -v -keystore my-upload-key.jks -storepass android -alias upload -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Upload,O=Android,C=US"
-        fi
+
+        echo "Fingerprints da keystore de assinatura (release):"
+        keytool -list -v -keystore my-upload-key.jks -alias upload -storepass "$STORE_PW" -keypass "$KEY_PW" | grep -E "SHA1:|SHA256:" || true
 
     - name: Create google-services.json if missing
       run: |
@@ -75,9 +92,6 @@ jobs:
         fi
 
     - name: Build Release APK
-      env:
-        STORE_PASSWORD: android
-        KEY_PASSWORD: android
       run: |
         if [ -f ./gradlew ]; then
           chmod +x gradlew
