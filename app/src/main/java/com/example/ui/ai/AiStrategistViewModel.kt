@@ -13,9 +13,11 @@ import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.UnknownException
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -25,6 +27,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
+import java.io.IOException
 
 private const val TAG = "AiStrategistViewModel"
 private const val PRIMARY_TIMEOUT_MS = 25_000L
@@ -45,6 +48,8 @@ sealed interface AiUiState {
 }
 
 class AiStrategistViewModel : ViewModel() {
+
+    private var generationJob: Job? = null
 
     private val optionsSchema = Schema.obj(
         properties = mapOf(
@@ -78,7 +83,7 @@ class AiStrategistViewModel : ViewModel() {
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = optionsSchema
-                maxOutputTokens = 4096
+                maxOutputTokens = 8192
                 thinkingConfig = thinkingConfig {
                     thinkingLevel = level
                 }
@@ -91,15 +96,72 @@ class AiStrategistViewModel : ViewModel() {
     private val _uiState = MutableStateFlow<AiUiState>(AiUiState.Idle)
     val uiState: StateFlow<AiUiState> = _uiState.asStateFlow()
 
+    private fun extractDiagnosticMessage(e: Throwable): String {
+        val cause = e.cause
+        val causeDetail = cause?.let { "${it.javaClass.simpleName}: ${it.message.orEmpty()}" }
+        return buildString {
+            append(e.localizedMessage ?: e.javaClass.simpleName)
+            if (!causeDetail.isNullOrBlank() && causeDetail != e.localizedMessage) {
+                append(" (")
+                append(causeDetail.trim())
+                append(")")
+            }
+        }
+    }
+
+    private fun isNonTransientMessage(message: String): Boolean {
+        val lower = message.lowercase()
+        return "app check" in lower ||
+            "api key" in lower ||
+            NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(lower)
+    }
+
     private fun isTransientAiFailure(e: Exception): Boolean {
         if (e is RequestTimeoutException || e is QuotaExceededException) return true
         if (e is ServerException) {
             val message = e.message.orEmpty().lowercase()
-            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) return false
+            if (isNonTransientMessage(message)) return false
             return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
                 TRANSIENT_SERVER_ERROR_PHRASES.any { it in message }
         }
+        if (e is UnknownException) {
+            val combinedMessage = "${e.message.orEmpty()} ${e.cause?.message.orEmpty()}"
+            if (isNonTransientMessage(combinedMessage)) return false
+            val cause = e.cause
+            return cause is IOException ||
+                cause is TimeoutCancellationException ||
+                TRANSIENT_SERVER_ERROR_PHRASES.any { it in combinedMessage.lowercase() } ||
+                TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(combinedMessage)
+        }
         return false
+    }
+
+    private suspend fun requestJson(model: GenerativeModel, prompt: String): String {
+        return try {
+            val buffer = StringBuilder()
+            model.generateContentStream(prompt).collect { chunk ->
+                val delta = chunk.text
+                if (!delta.isNullOrEmpty()) {
+                    buffer.append(delta)
+                }
+            }
+            buffer.toString()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: UnknownException) {
+            currentCoroutineContext().ensureActive()
+            val combinedMessage = "${e.message.orEmpty()} ${e.cause?.message.orEmpty()}"
+            if (isNonTransientMessage(combinedMessage)) {
+                throw e
+            }
+            Log.w(
+                TAG,
+                "Streaming failed with UnknownException (${extractDiagnosticMessage(e)}); retrying with generateContent",
+                e
+            )
+            // Unary generateContent avoids SSE framing issues and surfaces clearer HTTP/SDK errors if backend rejects.
+            model.generateContent(prompt).text.orEmpty()
+        }
     }
 
     private suspend fun <T> runWithFallback(block: suspend (GenerativeModel) -> T): T {
@@ -112,13 +174,14 @@ class AiStrategistViewModel : ViewModel() {
             throw e
         } catch (e: Exception) {
             if (!isTransientAiFailure(e)) throw e
-            Log.w(TAG, "Primary model hit transient error; falling back", e)
+            Log.w(TAG, "Primary model hit transient error (${extractDiagnosticMessage(e)}); falling back", e)
         }
         return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackModel) }
     }
 
     fun generateStrategies(ticker: String, currentPrice: Double, volatility: Double, companyName: String) {
-        viewModelScope.launch {
+        generationJob?.cancel()
+        generationJob = viewModelScope.launch {
             _uiState.value = AiUiState.Loading
             try {
                 val prompt = """
@@ -134,15 +197,11 @@ class AiStrategistViewModel : ViewModel() {
                 """.trimIndent()
 
                 val jsonString = runWithFallback { model ->
-                    val buffer = StringBuilder()
-                    model.generateContentStream(prompt).collect { chunk ->
-                        buffer.append(chunk.text.orEmpty())
-                    }
-                    buffer.toString()
+                    requestJson(model, prompt)
                 }
 
                 if (jsonString.isBlank()) {
-                    _uiState.value = AiUiState.Error("A IA retornou uma resposta vazia.")
+                    _uiState.value = AiUiState.Error("A IA retornou uma resposta vazia. Tente novamente.")
                     return@launch
                 }
 
@@ -151,8 +210,13 @@ class AiStrategistViewModel : ViewModel() {
                 val resPrice = json.optDouble("currentPrice", currentPrice)
                 val resVol = json.optDouble("volatility", volatility)
                 val summary = json.optString("relevantFactsSummary", "Fatos relevantes interpretados com sucesso para $ticker.")
-                
-                val strategiesArray = json.getJSONArray("strategies")
+
+                val strategiesArray = json.optJSONArray("strategies")
+                if (strategiesArray == null || strategiesArray.length() == 0) {
+                    _uiState.value = AiUiState.Error("A IA não retornou estratégias válidas. Tente novamente.")
+                    return@launch
+                }
+
                 val strategiesList = mutableListOf<StrategyItem>()
                 for (i in 0 until strategiesArray.length()) {
                     val sObj = strategiesArray.getJSONObject(i)
@@ -187,8 +251,11 @@ class AiStrategistViewModel : ViewModel() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "AI generation failed", e)
-                _uiState.value = AiUiState.Error(e.localizedMessage ?: "Falha ao gerar estratégias de opções com IA.")
+                val diagnostic = extractDiagnosticMessage(e)
+                Log.e(TAG, "AI generation failed: $diagnostic", e)
+                _uiState.value = AiUiState.Error(
+                    "Falha ao consultar a IA: $diagnostic"
+                )
             }
         }
     }

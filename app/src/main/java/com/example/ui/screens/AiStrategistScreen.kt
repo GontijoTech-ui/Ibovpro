@@ -6,13 +6,17 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.StockQuote
 import com.example.ui.ai.AiUiState
 import com.example.ui.ai.AiStrategistViewModel
@@ -27,15 +31,24 @@ fun AiStrategistScreen(
     var selectedStock by remember { mutableStateOf(initialStock ?: stocks.firstOrNull()) }
     var expanded by remember { mutableStateOf(false) }
 
-    val aiState by viewModel.uiState.collectAsState()
+    val aiState by viewModel.uiState.collectAsStateWithLifecycle()
 
-    LaunchedEffect(selectedStock) {
-        if (selectedStock != null && aiState is AiUiState.Idle) {
+    LaunchedEffect(initialStock?.ticker) {
+        val target = initialStock ?: stocks.firstOrNull() ?: return@LaunchedEffect
+        if (selectedStock?.ticker != target.ticker) {
+            selectedStock = target
             viewModel.generateStrategies(
-                ticker = selectedStock!!.ticker,
-                currentPrice = selectedStock!!.currentPrice,
-                volatility = selectedStock!!.volatility,
-                companyName = selectedStock!!.companyName
+                ticker = target.ticker,
+                currentPrice = target.currentPrice,
+                volatility = target.volatility,
+                companyName = target.companyName
+            )
+        } else if (aiState is AiUiState.Idle) {
+            viewModel.generateStrategies(
+                ticker = target.ticker,
+                currentPrice = target.currentPrice,
+                volatility = target.volatility,
+                companyName = target.companyName
             )
         }
     }
@@ -75,7 +88,9 @@ fun AiStrategistScreen(
                                 readOnly = true,
                                 label = { Text("Ativo B3") },
                                 trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
-                                modifier = Modifier.menuAnchor().fillMaxWidth()
+                                modifier = Modifier
+                                    .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable, enabled = true)
+                                    .fillMaxWidth()
                             )
                             ExposedDropdownMenu(
                                 expanded = expanded,
@@ -127,7 +142,10 @@ fun AiStrategistScreen(
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 CircularProgressIndicator()
                                 Spacer(modifier = Modifier.height(16.dp))
-                                Text("A Inteligência Artificial está analisando a volatilidade, fatos relevantes e simulando 3 estratégias de opções (Calls e Puts)...")
+                                Text(
+                                    text = "A Inteligência Artificial está analisando a volatilidade, fatos relevantes e simulando 3 estratégias de opções (Calls e Puts)...",
+                                    textAlign = TextAlign.Center
+                                )
                             }
                         }
                     }
@@ -135,20 +153,40 @@ fun AiStrategistScreen(
                 is AiUiState.Error -> {
                     item {
                         Card(
+                            modifier = Modifier.fillMaxWidth(),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
                         ) {
-                            Column(modifier = Modifier.padding(16.dp)) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
                                 Text(
                                     text = "Erro na Geração por IA",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = MaterialTheme.colorScheme.onErrorContainer,
                                     fontWeight = FontWeight.Bold
                                 )
-                                Spacer(modifier = Modifier.height(8.dp))
                                 Text(
                                     text = state.message,
                                     color = MaterialTheme.colorScheme.onErrorContainer
                                 )
+                                Button(
+                                    onClick = {
+                                        selectedStock?.let {
+                                            viewModel.generateStrategies(
+                                                it.ticker,
+                                                it.currentPrice,
+                                                it.volatility,
+                                                it.companyName
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("retry_ai_button")
+                                ) {
+                                    Icon(Icons.Default.Refresh, contentDescription = null)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Tentar novamente")
+                                }
                             }
                         }
                     }
@@ -239,7 +277,7 @@ fun AiStrategistScreen(
                                     fontWeight = FontWeight.Bold
                                 )
 
-                                Divider()
+                                HorizontalDivider()
 
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                     Column {
