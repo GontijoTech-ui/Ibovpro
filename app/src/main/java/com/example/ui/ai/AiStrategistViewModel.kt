@@ -1,10 +1,13 @@
 package com.example.ui.ai
 
+import android.app.Application
 import android.util.Log
-import androidx.lifecycle.ViewModel
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
 import com.example.data.lastAppCheckInitStatus
+import com.example.data.local.AiAnalysisEntity
+import com.example.data.local.AppDatabase
 import com.example.data.model.OptionsStrategyResponse
 import com.example.data.model.StrategyItem
 import com.google.firebase.Firebase
@@ -25,14 +28,21 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.coroutines.resume
 
 private const val TAG = "AiStrategistViewModel"
@@ -49,11 +59,28 @@ private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
 sealed interface AiUiState {
     data object Idle : AiUiState
     data object Loading : AiUiState
-    data class Success(val data: OptionsStrategyResponse) : AiUiState
+    data class Success(
+        val data: OptionsStrategyResponse,
+        val savedLabel: String? = null
+    ) : AiUiState
     data class Error(val message: String) : AiUiState
 }
 
-class AiStrategistViewModel : ViewModel() {
+class AiStrategistViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val aiAnalysisDao = AppDatabase.getDatabase(application).aiAnalysisDao()
+    private val ptBrLocale = Locale.forLanguageTag("pt-BR")
+
+    private val _isHistoryLoaded = MutableStateFlow(false)
+    val isHistoryLoaded: StateFlow<Boolean> = _isHistoryLoaded.asStateFlow()
+
+    val savedAnalyses: StateFlow<List<AiAnalysisEntity>> = aiAnalysisDao.getAllAnalyses()
+        .onEach { _isHistoryLoaded.value = true }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
 
     private var generationJob: Job? = null
 
@@ -62,23 +89,23 @@ class AiStrategistViewModel : ViewModel() {
             "ticker" to Schema.string(description = "Ticker da ação na B3"),
             "currentPrice" to Schema.double(description = "Preço atual da ação"),
             "volatility" to Schema.double(description = "Volatilidade histórica em percentual"),
-            "relevantFactsSummary" to Schema.string(description = "Resumo claro e direto dos fatos relevantes, resultados e cenário atual da ação na B3"),
+            "relevantFactsSummary" to Schema.string(description = "Diagnóstico executivo estilo consultor financeiro: cenário da empresa e setor na B3, fatos relevantes recentes, leitura de risco/volatilidade e avaliação direta da posição do usuário na carteira (lucro/prejuízo, preço médio, peso e diversificação). Entre 5 e 8 frases claras e objetivas."),
             "strategies" to Schema.array(
                 items = Schema.obj(
                     properties = mapOf(
                         "horizon" to Schema.string(description = "Horizonte: Curto Prazo, Médio Prazo ou Longo Prazo"),
-                        "strategyName" to Schema.string(description = "Nome simples da operação à vista (ex: Compra Fracionada, Realização de Lucro, Aguardar Melhor Preço)"),
+                        "strategyName" to Schema.string(description = "Nome claro da estratégia simples à vista (ex: Realização Parcial de Lucro, Compra Gradual no Fracionário, Manutenção com Stop de Proteção)"),
                         "optionType" to Schema.string(description = "Ação recomendada: COMPRA, VENDA ou AGUARDAR"),
                         "strikePrice" to Schema.double(description = "Preço de referência ou faixa sugerida de entrada/saída em reais"),
                         "expiration" to Schema.string(description = "Prazo estimado para acompanhar a operação (ex: 1 a 5 dias, 2 a 6 semanas, 6 a 12 meses)"),
-                        "estimatedCostOrCredit" to Schema.string(description = "Sugestão simples de stop loss ou lote (ex: Stop em R$ 14,50 | Lote fracionário)"),
-                        "maxGain" to Schema.string(description = "Objetivo de lucro estimado em reais ou percentual"),
-                        "maxLoss" to Schema.string(description = "Risco estimado / limite de perda com stop simples"),
-                        "educationalRationale" to Schema.string(description = "Explicação simples, sem jargões de derivativos ou opções, para investidor pessoa física"),
+                        "estimatedCostOrCredit" to Schema.string(description = "Sugestão prática de stop loss/gain, lote fracionário ou ajuste de posição na carteira"),
+                        "maxGain" to Schema.string(description = "Objetivo de retorno estimado em reais ou percentual e gatilho"),
+                        "maxLoss" to Schema.string(description = "Risco estimado / limite de perda e proteção sugerida"),
+                        "educationalRationale" to Schema.string(description = "Parecer elaborado estilo consultor financeiro pessoal (4 a 6 frases): explique o porquê da recomendação, impacto no preço médio e na concentração da carteira, cenário de confirmação, cenário de invalidação e o que monitorar. Sem jargões de opções ou derivativos."),
                         "riskLevel" to Schema.string(description = "Baixo, Moderado ou Alto")
                     )
                 ),
-                description = "Exatamente 3 planos simples de compra e venda à vista: Curto Prazo, Médio Prazo e Longo Prazo"
+                description = "Exatamente 3 planos elaborados e simples de compra e venda à vista: Curto Prazo, Médio Prazo e Longo Prazo"
             )
         )
     )
@@ -101,6 +128,89 @@ class AiStrategistViewModel : ViewModel() {
 
     private val _uiState = MutableStateFlow<AiUiState>(AiUiState.Idle)
     val uiState: StateFlow<AiUiState> = _uiState.asStateFlow()
+
+    fun todayDateKey(): String =
+        SimpleDateFormat("yyyy-MM-dd", ptBrLocale).format(Date())
+
+    fun formatSavedLabel(entity: AiAnalysisEntity): String {
+        return if (entity.dateKey == todayDateKey()) {
+            "Salva hoje às ${entity.timeLabel}"
+        } else {
+            val parts = entity.dateKey.split("-")
+            val brDate = if (parts.size == 3) "${parts[2]}/${parts[1]}" else entity.dateKey
+            "Salva em $brDate às ${entity.timeLabel}"
+        }
+    }
+
+    private fun serializeStrategies(strategies: List<StrategyItem>): String {
+        val array = JSONArray()
+        strategies.forEach { item ->
+            array.put(
+                JSONObject().apply {
+                    put("horizon", item.horizon)
+                    put("strategyName", item.strategyName)
+                    put("optionType", item.optionType)
+                    put("strikePrice", item.strikePrice)
+                    put("expiration", item.expiration)
+                    put("estimatedCostOrCredit", item.estimatedCostOrCredit)
+                    put("maxGain", item.maxGain)
+                    put("maxLoss", item.maxLoss)
+                    put("educationalRationale", item.educationalRationale)
+                    put("riskLevel", item.riskLevel)
+                }
+            )
+        }
+        return array.toString()
+    }
+
+    private fun deserializeStrategies(jsonStr: String, fallbackPrice: Double): List<StrategyItem> {
+        return try {
+            val array = JSONArray(jsonStr)
+            (0 until array.length()).map { i ->
+                val sObj = array.getJSONObject(i)
+                StrategyItem(
+                    horizon = sObj.optString("horizon", "Médio Prazo"),
+                    strategyName = sObj.optString("strategyName", "Plano Simples"),
+                    optionType = sObj.optString("optionType", "AGUARDAR"),
+                    strikePrice = sObj.optDouble("strikePrice", fallbackPrice),
+                    expiration = sObj.optString("expiration", "2 a 6 semanas"),
+                    estimatedCostOrCredit = sObj.optString("estimatedCostOrCredit", "Mercado fracionário"),
+                    maxGain = sObj.optString("maxGain", "Acompanhar evolução"),
+                    maxLoss = sObj.optString("maxLoss", "Definir stop loss"),
+                    educationalRationale = sObj.optString("educationalRationale", ""),
+                    riskLevel = sObj.optString("riskLevel", "Moderado")
+                )
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to deserialize saved strategies", e)
+            emptyList()
+        }
+    }
+
+    fun loadSavedAnalysis(entity: AiAnalysisEntity) {
+        generationJob?.cancel()
+        val strategies = deserializeStrategies(entity.strategiesJson, entity.currentPrice)
+        if (strategies.isEmpty()) {
+            _uiState.value = AiUiState.Error("Não foi possível abrir esta análise salva.")
+            return
+        }
+        _uiState.value = AiUiState.Success(
+            data = OptionsStrategyResponse(
+                ticker = entity.ticker,
+                currentPrice = entity.currentPrice,
+                volatility = entity.volatility,
+                relevantFactsSummary = entity.relevantFactsSummary,
+                strategies = strategies
+            ),
+            savedLabel = formatSavedLabel(entity)
+        )
+    }
+
+    fun deleteSavedAnalysis(id: Long) {
+        viewModelScope.launch {
+            aiAnalysisDao.deleteAnalysis(id)
+        }
+    }
 
     private sealed interface AppCheckProbeResult {
         data class Ready(val info: String) : AppCheckProbeResult
@@ -219,7 +329,13 @@ class AiStrategistViewModel : ViewModel() {
         return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackModel) }
     }
 
-    fun generateStrategies(ticker: String, currentPrice: Double, volatility: Double, companyName: String) {
+    fun generateStrategies(
+        ticker: String,
+        currentPrice: Double,
+        volatility: Double,
+        companyName: String,
+        portfolioContext: String = ""
+    ) {
         generationJob?.cancel()
         generationJob = viewModelScope.launch {
             _uiState.value = AiUiState.Loading
@@ -242,19 +358,41 @@ class AiStrategistViewModel : ViewModel() {
                     return@launch
                 }
 
+                val portfolioBlock = if (portfolioContext.isNotBlank()) {
+                    """
+                    CONTEXTO REAL DA CARTEIRA DO INVESTIDOR (considere obrigatoriamente na análise):
+                    $portfolioContext
+                    """.trimIndent()
+                } else {
+                    "CONTEXTO DA CARTEIRA: O investidor ainda não informou posições abertas."
+                }
+
                 val prompt = """
-                    Atue como um analista de ações da B3 explicando para um investidor pessoa física de uso pessoal.
-                    O usuário faz APENAS compra e venda normal de ações à vista (lote padrão ou mercado fracionário).
+                    Atue como um consultor financeiro pessoal sênior (estilo assessoria de investimentos / planejador patrimonial) analisando ações da B3 para uso pessoal.
+                    O investidor faz APENAS compra e venda normal de ações à vista (lote padrão ou mercado fracionário).
                     NÃO sugira opções (Calls/Puts), strangle, travas, collar, venda a descoberto, day trade alavancado ou derivativos.
 
-                    Analise o ativo $ticker ($companyName), cotado a R$ $currentPrice com volatilidade histórica de $volatility%.
-                    Monte exatamente 3 planos simples e educacionais de compra e venda à vista:
-                    1. Curto Prazo (entrada/saída rápida ou aguardar melhor ponto)
-                    2. Médio Prazo (swing trade simples aproveitando tendência)
-                    3. Longo Prazo (manutenção, compra aos poucos ou realização de lucro)
+                    Ativo analisado: $ticker ($companyName)
+                    Cotação atual: R$ $currentPrice
+                    Volatilidade histórica (1 mês anualizada): $volatility%
 
-                    Para cada plano, informe uma ação clara (COMPRA, VENDA ou AGUARDAR), preço de referência, prazo estimado, stop loss/lote fracionário sugerido, objetivo de lucro, risco e uma explicação bem simples e prática.
-                    Inclua também um resumo direto dos fatos relevantes recentes para este ativo na B3.
+                    $portfolioBlock
+
+                    Entregue uma análise bem elaborada, clara, honesta e consultiva (sem prometer ganhos garantidos):
+                    1. No campo relevantFactsSummary: faça um diagnóstico executivo (5 a 8 frases) cobrindo fundamentos/setor, fatos relevantes recentes na B3, momento de risco/volatilidade e avaliação direta de como este ativo conversa com a carteira atual do usuário (ex.: se já está no lucro/prejuízo frente ao preço médio, se há concentração excessiva ou oportunidade de diversificação).
+                    2. Monte exatamente 3 planos práticos de compra e venda à vista:
+                       - Curto Prazo (decisão tática para os próximos dias)
+                       - Médio Prazo (acompanhamento de tendência / swing trade simples)
+                       - Longo Prazo (visão patrimonial, preço médio, manutenção ou realização parcial)
+
+                    Para cada plano, informe:
+                    - Ação clara: COMPRA, VENDA ou AGUARDAR
+                    - Preço de referência (entrada/saída/alvo)
+                    - Prazo estimado
+                    - Sugestão prática de stop loss/gain, lote fracionário ou ajuste gradual de posição
+                    - Objetivo de retorno e risco máximo/proteção
+                    - educationalRationale: parecer detalhado estilo consultor financeiro (4 a 6 frases) explicando o racional, o impacto direto no preço médio e peso da carteira, o que confirma o cenário, o que invalida e os próximos pontos de atenção (balanços, dividendos, juros, dólar ou commodities conforme o setor).
+
                     Retorne estritamente em JSON válido conforme o schema.
                 """.trimIndent()
 
@@ -298,14 +436,33 @@ class AiStrategistViewModel : ViewModel() {
                     )
                 }
 
+                val response = OptionsStrategyResponse(
+                    ticker = resTicker,
+                    currentPrice = resPrice,
+                    volatility = resVol,
+                    relevantFactsSummary = summary,
+                    strategies = strategiesList
+                )
+
+                val now = Date()
+                val dateKey = SimpleDateFormat("yyyy-MM-dd", ptBrLocale).format(now)
+                val timeLabel = SimpleDateFormat("HH:mm", ptBrLocale).format(now)
+                val entity = AiAnalysisEntity(
+                    ticker = resTicker.trim().uppercase(Locale.ROOT),
+                    companyName = companyName,
+                    dateKey = dateKey,
+                    timeLabel = timeLabel,
+                    createdAtMillis = now.time,
+                    currentPrice = resPrice,
+                    volatility = resVol,
+                    relevantFactsSummary = summary,
+                    strategiesJson = serializeStrategies(strategiesList)
+                )
+                aiAnalysisDao.insertAnalysis(entity)
+
                 _uiState.value = AiUiState.Success(
-                    OptionsStrategyResponse(
-                        ticker = resTicker,
-                        currentPrice = resPrice,
-                        volatility = resVol,
-                        relevantFactsSummary = summary,
-                        strategies = strategiesList
-                    )
+                    data = response,
+                    savedLabel = "Salva hoje às $timeLabel"
                 )
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "AI generation timed out", e)

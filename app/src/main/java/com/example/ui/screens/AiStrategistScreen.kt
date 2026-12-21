@@ -5,6 +5,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
@@ -17,17 +19,22 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.local.AiAnalysisEntity
+import com.example.data.local.PortfolioEntity
 import com.example.data.model.StockQuote
 import com.example.ui.ai.AiUiState
 import com.example.ui.ai.AiStrategistViewModel
 import com.example.util.formatBrl
 import com.example.util.formatNumberPtBr
+import com.example.util.formatPercent
+import com.example.util.formatQuantity
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AiStrategistScreen(
     stocks: List<StockQuote>,
+    portfolioItems: List<PortfolioEntity>,
     viewModel: AiStrategistViewModel,
     initialStock: StockQuote?,
     onResolveLiveQuote: suspend (StockQuote) -> StockQuote
@@ -37,6 +44,66 @@ fun AiStrategistScreen(
     val coroutineScope = rememberCoroutineScope()
 
     val aiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val savedAnalyses by viewModel.savedAnalyses.collectAsStateWithLifecycle()
+    val isHistoryLoaded by viewModel.isHistoryLoaded.collectAsStateWithLifecycle()
+    val todayKey = remember { viewModel.todayDateKey() }
+
+    fun buildPortfolioContext(targetStock: StockQuote): String {
+        if (portfolioItems.isEmpty()) {
+            return "A carteira está vazia no momento. O usuário ainda não possui ${targetStock.ticker} nem outros ativos cadastrados."
+        }
+
+        val priceMap = stocks.associateBy { it.ticker.trim().uppercase() }
+        val grouped = portfolioItems.groupBy { it.ticker.trim().uppercase() }
+        var totalPortfolioValue = 0.0
+        val summaryLines = mutableListOf<String>()
+
+        grouped.forEach { (ticker, items) ->
+            val totalQty = items.sumOf { it.quantity }
+            val totalInvested = items.sumOf { it.quantity * it.averagePrice }
+            val avgPrice = if (totalQty > 0.0) totalInvested / totalQty else 0.0
+            val livePrice = if (ticker.equals(targetStock.ticker, ignoreCase = true) && targetStock.currentPrice > 0.0) {
+                targetStock.currentPrice
+            } else {
+                priceMap[ticker]?.takeIf { it.isLive && it.currentPrice > 0.0 }?.currentPrice ?: avgPrice
+            }
+            val currentValue = totalQty * livePrice
+            totalPortfolioValue += currentValue
+            val pnlPct = if (totalInvested > 0.0) ((currentValue - totalInvested) / totalInvested) * 100.0 else 0.0
+            summaryLines.add(
+                "- $ticker: ${formatQuantity(totalQty)} ações | PM ${formatBrl(avgPrice)} | Valor atual aprox. ${formatBrl(currentValue)} | Resultado ${formatPercent(pnlPct)}"
+            )
+        }
+
+        val targetKey = targetStock.ticker.trim().uppercase()
+        val targetItems = grouped[targetKey].orEmpty()
+        return buildString {
+            if (targetItems.isNotEmpty()) {
+                val qty = targetItems.sumOf { it.quantity }
+                val invested = targetItems.sumOf { it.quantity * it.averagePrice }
+                val avgPrice = if (qty > 0.0) invested / qty else 0.0
+                val refPrice = if (targetStock.currentPrice > 0.0) targetStock.currentPrice else avgPrice
+                val currentValue = qty * refPrice
+                val pnlValue = currentValue - invested
+                val pnlPct = if (invested > 0.0) (pnlValue / invested) * 100.0 else 0.0
+                val weightPct = if (totalPortfolioValue > 0.0) (currentValue / totalPortfolioValue) * 100.0 else 0.0
+                val dates = targetItems.map { it.purchaseDate }.filter { it.isNotBlank() }.distinct().joinToString(", ")
+
+                appendLine("O investidor JÁ POSSUI $targetKey na carteira:")
+                appendLine("- Quantidade total: ${formatQuantity(qty)} ações")
+                appendLine("- Preço médio (PM): ${formatBrl(avgPrice)}")
+                appendLine("- Total investido: ${formatBrl(invested)} | Valor atual: ${formatBrl(currentValue)}")
+                appendLine("- Lucro/Prejuízo atual: ${formatBrl(pnlValue)} (${formatPercent(pnlPct)})")
+                appendLine("- Peso estimado na carteira: ${formatNumberPtBr(weightPct, 1)}%")
+                if (dates.isNotBlank()) appendLine("- Datas de compra registradas: $dates")
+            } else {
+                appendLine("O investidor AINDA NÃO POSSUI $targetKey na carteira (avalie como possível nova entrada e diversificação).")
+            }
+            appendLine("Valor total estimado da carteira: ${formatBrl(totalPortfolioValue)} (${grouped.size} ativo(s)).")
+            appendLine("Resumo das posições:")
+            summaryLines.forEach { appendLine(it) }
+        }.trim()
+    }
 
     fun analyzeStock(stock: StockQuote) {
         coroutineScope.launch {
@@ -46,18 +113,36 @@ fun AiStrategistScreen(
                 ticker = resolved.ticker,
                 currentPrice = resolved.currentPrice,
                 volatility = resolved.volatility,
-                companyName = resolved.companyName
+                companyName = resolved.companyName,
+                portfolioContext = buildPortfolioContext(resolved)
             )
         }
     }
 
-    LaunchedEffect(initialStock?.ticker) {
+    fun restoreOrAnalyze(stock: StockQuote) {
+        val savedToday = savedAnalyses.firstOrNull {
+            it.ticker.equals(stock.ticker, ignoreCase = true) && it.dateKey == todayKey
+        }
+        if (savedToday != null) {
+            viewModel.loadSavedAnalysis(savedToday)
+        } else {
+            analyzeStock(stock)
+        }
+    }
+
+    LaunchedEffect(initialStock?.ticker, isHistoryLoaded) {
+        if (!isHistoryLoaded) return@LaunchedEffect
         val target = initialStock ?: stocks.firstOrNull() ?: return@LaunchedEffect
         if (selectedStock?.ticker != target.ticker) {
             selectedStock = target
-            analyzeStock(target)
+            restoreOrAnalyze(target)
         } else if (aiState is AiUiState.Idle) {
-            analyzeStock(target)
+            val savedToday = savedAnalyses.firstOrNull {
+                it.ticker.equals(target.ticker, ignoreCase = true) && it.dateKey == todayKey
+            }
+            if (savedToday != null) {
+                viewModel.loadSavedAnalysis(savedToday)
+            }
         }
     }
 
@@ -114,10 +199,47 @@ fun AiStrategistScreen(
                                         onClick = {
                                             selectedStock = stock
                                             expanded = false
-                                            analyzeStock(stock)
+                                            restoreOrAnalyze(stock)
                                         }
                                     )
                                 }
+                            }
+                        }
+
+                        selectedStock?.let { current ->
+                            val matches = portfolioItems.filter {
+                                it.ticker.equals(current.ticker, ignoreCase = true)
+                            }
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                color = if (matches.isNotEmpty()) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                                } else {
+                                    MaterialTheme.colorScheme.surface
+                                },
+                                shape = MaterialTheme.shapes.small
+                            ) {
+                                val text = if (matches.isNotEmpty()) {
+                                    val qty = matches.sumOf { it.quantity }
+                                    val invested = matches.sumOf { it.quantity * it.averagePrice }
+                                    val pm = if (qty > 0.0) invested / qty else 0.0
+                                    val refPrice = if (current.isLive && current.currentPrice > 0.0) current.currentPrice else pm
+                                    val pnlPct = if (invested > 0.0) ((qty * refPrice - invested) / invested) * 100.0 else 0.0
+                                    "Na carteira: ${formatQuantity(qty)} ações • PM ${formatBrl(pm)} • ${formatPercent(pnlPct)}"
+                                } else {
+                                    "Você não possui ${current.ticker} na carteira — análise avaliará como nova entrada."
+                                }
+                                Text(
+                                    text = text,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = if (matches.isNotEmpty()) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (matches.isNotEmpty()) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
                             }
                         }
 
@@ -129,14 +251,38 @@ fun AiStrategistScreen(
                         ) {
                             Icon(Icons.Default.AutoAwesome, contentDescription = null)
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Analisar Ação (Compra e Venda)")
+                            Text("Analisar Ação (Consultoria IA)")
                         }
                     }
                 }
             }
 
             when (val state = aiState) {
-                is AiUiState.Idle, is AiUiState.Loading -> {
+                is AiUiState.Idle -> {
+                    item {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "Pronto para analisar",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Toque em \"Analisar Ação (Consultoria IA)\" acima para gerar 3 planos simples e salvar automaticamente no seu histórico do dia.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+                is AiUiState.Loading -> {
                     item {
                         Box(
                             modifier = Modifier
@@ -148,7 +294,7 @@ fun AiStrategistScreen(
                                 CircularProgressIndicator()
                                 Spacer(modifier = Modifier.height(16.dp))
                                 Text(
-                                    text = "A Inteligência Artificial está analisando o ativo, fatos relevantes e montando 3 planos simples de compra e venda...",
+                                    text = "A IA está avaliando o ativo, sua carteira atual e montando um parecer consultivo com 3 planos de compra e venda...",
                                     textAlign = TextAlign.Center
                                 )
                             }
@@ -202,7 +348,7 @@ fun AiStrategistScreen(
                                     Icon(Icons.Default.Info, contentDescription = null, tint = MaterialTheme.colorScheme.onTertiaryContainer)
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = "Fatos Relevantes & Sondagem (${resp.ticker})",
+                                        text = "Diagnóstico Executivo (${resp.ticker})",
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.onTertiaryContainer
@@ -221,6 +367,14 @@ fun AiStrategistScreen(
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.onTertiaryContainer
                                 )
+                                state.savedLabel?.let { label ->
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f)
+                                    )
+                                }
                             }
                         }
                     }
@@ -391,7 +545,7 @@ fun AiStrategistScreen(
 
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(
-                                        text = "Explicação Simples:",
+                                        text = "Parecer do Consultor:",
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.Bold
                                     )
@@ -405,6 +559,103 @@ fun AiStrategistScreen(
                         }
                     }
                 }
+            }
+
+            if (savedAnalyses.isNotEmpty()) {
+                item {
+                    HorizontalDivider(modifier = Modifier.padding(top = 4.dp))
+                }
+                item {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.History,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "Análises Salvas (${savedAnalyses.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                items(savedAnalyses, key = { it.id }) { item ->
+                    SavedAnalysisRow(
+                        entity = item,
+                        subtitle = viewModel.formatSavedLabel(item),
+                        onOpen = {
+                            selectedStock = stocks.firstOrNull {
+                                it.ticker.equals(item.ticker, ignoreCase = true)
+                            } ?: StockQuote(
+                                ticker = item.ticker,
+                                companyName = item.companyName,
+                                currentPrice = item.currentPrice,
+                                changePercent = 0.0,
+                                changeValue = 0.0,
+                                high = item.currentPrice,
+                                low = item.currentPrice,
+                                volume = "—",
+                                volatility = item.volatility,
+                                sector = "B3"
+                            )
+                            viewModel.loadSavedAnalysis(item)
+                        },
+                        onDelete = { viewModel.deleteSavedAnalysis(item.id) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SavedAnalysisRow(
+    entity: AiAnalysisEntity,
+    subtitle: String,
+    onOpen: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Card(
+        onClick = onOpen,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("saved_analysis_card_${entity.id}"),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = "${entity.ticker} • ${entity.companyName}",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "$subtitle • Ref.: ${formatBrl(entity.currentPrice)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            IconButton(
+                onClick = onDelete,
+                modifier = Modifier.testTag("delete_saved_analysis_${entity.id}")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Delete,
+                    contentDescription = "Excluir análise salva de ${entity.ticker}",
+                    tint = MaterialTheme.colorScheme.error
+                )
             }
         }
     }

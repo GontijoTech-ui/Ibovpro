@@ -101,6 +101,7 @@ fun MainApp(
                 )
                 2 -> AiStrategistScreen(
                     stocks = stocks,
+                    portfolioItems = portfolioItems,
                     viewModel = aiStrategistViewModel,
                     initialStock = selectedStockForAi ?: stocks.firstOrNull(),
                     onResolveLiveQuote = { stock -> portfolioViewModel.resolveLiveQuoteForAi(stock) }
