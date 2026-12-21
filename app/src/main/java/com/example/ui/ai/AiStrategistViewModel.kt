@@ -60,25 +60,25 @@ class AiStrategistViewModel : ViewModel() {
     private val optionsSchema = Schema.obj(
         properties = mapOf(
             "ticker" to Schema.string(description = "Ticker da ação na B3"),
-            "currentPrice" to Schema.double(description = "Preço atual simulado"),
-            "volatility" to Schema.double(description = "Volatilidade implícita atual em percentual"),
-            "relevantFactsSummary" to Schema.string(description = "Interpretação detalhada dos fatos relevantes e cenário macro"),
+            "currentPrice" to Schema.double(description = "Preço atual da ação"),
+            "volatility" to Schema.double(description = "Volatilidade histórica em percentual"),
+            "relevantFactsSummary" to Schema.string(description = "Resumo claro e direto dos fatos relevantes, resultados e cenário atual da ação na B3"),
             "strategies" to Schema.array(
                 items = Schema.obj(
                     properties = mapOf(
-                        "horizon" to Schema.string(description = "Horizonte: Day Trade, Médio Prazo, ou Longo Prazo"),
-                        "strategyName" to Schema.string(description = "Nome da estratégia de opções (Calls e Puts)"),
-                        "optionType" to Schema.string(description = "CALL ou PUT"),
-                        "strikePrice" to Schema.double(description = "Preço de exercício (Strike)"),
-                        "expiration" to Schema.string(description = "Vencimento estimado"),
-                        "estimatedCostOrCredit" to Schema.string(description = "Custo ou Crédito estimado por lote"),
-                        "maxGain" to Schema.string(description = "Lucro máximo projetado"),
-                        "maxLoss" to Schema.string(description = "Prejuízo máximo estimado"),
-                        "educationalRationale" to Schema.string(description = "Fundamentação pedagógica detalhada com base na volatilidade"),
+                        "horizon" to Schema.string(description = "Horizonte: Curto Prazo, Médio Prazo ou Longo Prazo"),
+                        "strategyName" to Schema.string(description = "Nome simples da operação à vista (ex: Compra Fracionada, Realização de Lucro, Aguardar Melhor Preço)"),
+                        "optionType" to Schema.string(description = "Ação recomendada: COMPRA, VENDA ou AGUARDAR"),
+                        "strikePrice" to Schema.double(description = "Preço de referência ou faixa sugerida de entrada/saída em reais"),
+                        "expiration" to Schema.string(description = "Prazo estimado para acompanhar a operação (ex: 1 a 5 dias, 2 a 6 semanas, 6 a 12 meses)"),
+                        "estimatedCostOrCredit" to Schema.string(description = "Sugestão simples de stop loss ou lote (ex: Stop em R$ 14,50 | Lote fracionário)"),
+                        "maxGain" to Schema.string(description = "Objetivo de lucro estimado em reais ou percentual"),
+                        "maxLoss" to Schema.string(description = "Risco estimado / limite de perda com stop simples"),
+                        "educationalRationale" to Schema.string(description = "Explicação simples, sem jargões de derivativos ou opções, para investidor pessoa física"),
                         "riskLevel" to Schema.string(description = "Baixo, Moderado ou Alto")
                     )
                 ),
-                description = "Exatamente 3 estratégias: Day Trade, Médio Prazo e Longo Prazo"
+                description = "Exatamente 3 planos simples de compra e venda à vista: Curto Prazo, Médio Prazo e Longo Prazo"
             )
         )
     )
@@ -243,14 +243,18 @@ class AiStrategistViewModel : ViewModel() {
                 }
 
                 val prompt = """
-                    Atue como um estrategista financeiro sênior especializado no mercado de opções da B3 (Ibovespa).
-                    Analise o ativo $ticker ($companyName), cotado a R$ $currentPrice com volatilidade implícita de $volatility%.
-                    Forme exatamente 3 estratégias educacionais avançadas de Opções (Calls e Puts):
-                    1. Day Trade (Curto Prazo, alta volatilidade/momentum)
-                    2. Médio Prazo (Swing trade, direcional ou trava)
-                    3. Longo Prazo (Hedge, proteção de carteira, Put protetora ou Collar)
-                    
-                    Inclua interpretação profissional de fatos relevantes recentes para este ativo na B3.
+                    Atue como um analista de ações da B3 explicando para um investidor pessoa física de uso pessoal.
+                    O usuário faz APENAS compra e venda normal de ações à vista (lote padrão ou mercado fracionário).
+                    NÃO sugira opções (Calls/Puts), strangle, travas, collar, venda a descoberto, day trade alavancado ou derivativos.
+
+                    Analise o ativo $ticker ($companyName), cotado a R$ $currentPrice com volatilidade histórica de $volatility%.
+                    Monte exatamente 3 planos simples e educacionais de compra e venda à vista:
+                    1. Curto Prazo (entrada/saída rápida ou aguardar melhor ponto)
+                    2. Médio Prazo (swing trade simples aproveitando tendência)
+                    3. Longo Prazo (manutenção, compra aos poucos ou realização de lucro)
+
+                    Para cada plano, informe uma ação clara (COMPRA, VENDA ou AGUARDAR), preço de referência, prazo estimado, stop loss/lote fracionário sugerido, objetivo de lucro, risco e uma explicação bem simples e prática.
+                    Inclua também um resumo direto dos fatos relevantes recentes para este ativo na B3.
                     Retorne estritamente em JSON válido conforme o schema.
                 """.trimIndent()
 
@@ -267,11 +271,11 @@ class AiStrategistViewModel : ViewModel() {
                 val resTicker = json.optString("ticker", ticker)
                 val resPrice = json.optDouble("currentPrice", currentPrice)
                 val resVol = json.optDouble("volatility", volatility)
-                val summary = json.optString("relevantFactsSummary", "Fatos relevantes interpretados com sucesso para $ticker.")
+                val summary = json.optString("relevantFactsSummary", "Resumo analisado para $ticker.")
 
                 val strategiesArray = json.optJSONArray("strategies")
                 if (strategiesArray == null || strategiesArray.length() == 0) {
-                    _uiState.value = AiUiState.Error("A IA não retornou estratégias válidas. Tente novamente.")
+                    _uiState.value = AiUiState.Error("A IA não retornou planos válidos. Tente novamente.")
                     return@launch
                 }
 
@@ -281,14 +285,14 @@ class AiStrategistViewModel : ViewModel() {
                     strategiesList.add(
                         StrategyItem(
                             horizon = sObj.optString("horizon", "Médio Prazo"),
-                            strategyName = sObj.optString("strategyName", "Estratégia Educacional"),
-                            optionType = sObj.optString("optionType", "CALL"),
+                            strategyName = sObj.optString("strategyName", "Plano Simples"),
+                            optionType = sObj.optString("optionType", "AGUARDAR"),
                             strikePrice = sObj.optDouble("strikePrice", currentPrice),
-                            expiration = sObj.optString("expiration", "30 dias"),
-                            estimatedCostOrCredit = sObj.optString("estimatedCostOrCredit", "R$ 0,50"),
-                            maxGain = sObj.optString("maxGain", "Ilimitado"),
-                            maxLoss = sObj.optString("maxLoss", "Limitado ao prêmio"),
-                            educationalRationale = sObj.optString("educationalRationale", "Análise baseada na volatilidade atual."),
+                            expiration = sObj.optString("expiration", "2 a 6 semanas"),
+                            estimatedCostOrCredit = sObj.optString("estimatedCostOrCredit", "Mercado fracionário"),
+                            maxGain = sObj.optString("maxGain", "Acompanhar evolução"),
+                            maxLoss = sObj.optString("maxLoss", "Definir stop loss"),
+                            educationalRationale = sObj.optString("educationalRationale", "Análise simples baseada no preço e volatilidade atuais."),
                             riskLevel = sObj.optString("riskLevel", "Moderado")
                         )
                     )

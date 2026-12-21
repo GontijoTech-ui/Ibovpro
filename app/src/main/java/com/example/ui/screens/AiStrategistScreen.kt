@@ -64,7 +64,7 @@ fun AiStrategistScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Estrategista IA de Opções (B3)") }
+                title = { Text("Estrategista IA de Ações (B3)") }
             )
         }
     ) { innerPadding ->
@@ -82,7 +82,7 @@ fun AiStrategistScreen(
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(
-                            text = "Selecione o Ativo para Análise Avançada",
+                            text = "Selecione o Ativo para Análise Simples",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
@@ -129,7 +129,7 @@ fun AiStrategistScreen(
                         ) {
                             Icon(Icons.Default.AutoAwesome, contentDescription = null)
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Simular Estratégias & Fatos Relevantes com IA")
+                            Text("Analisar Ação (Compra e Venda)")
                         }
                     }
                 }
@@ -148,7 +148,7 @@ fun AiStrategistScreen(
                                 CircularProgressIndicator()
                                 Spacer(modifier = Modifier.height(16.dp))
                                 Text(
-                                    text = "A Inteligência Artificial está analisando a volatilidade, fatos relevantes e simulando 3 estratégias de opções (Calls e Puts)...",
+                                    text = "A Inteligência Artificial está analisando o ativo, fatos relevantes e montando 3 planos simples de compra e venda...",
                                     textAlign = TextAlign.Center
                                 )
                             }
@@ -227,18 +227,27 @@ fun AiStrategistScreen(
 
                     item {
                         Text(
-                            text = "3 Estratégias Educacionais de Opções",
+                            text = "3 Planos Simples de Compra e Venda",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold
                         )
                     }
 
                     items(resp.strategies) { strategy ->
+                        val isDark = MaterialTheme.colorScheme.background.red < 0.5f
+                        val gainBg = if (isDark) Color(0xFF1B3A23) else Color(0xFFE8F5E9)
+                        val gainFg = if (isDark) Color(0xFF81C784) else Color(0xFF1B5E20)
+                        val lossBg = if (isDark) Color(0xFF3E1D1F) else Color(0xFFFFEBEE)
+                        val lossFg = if (isDark) Color(0xFFEF9A9A) else Color(0xFFB71C1C)
+
                         Card(
                             modifier = Modifier.fillMaxWidth(),
                             elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
                         ) {
-                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -256,15 +265,25 @@ fun AiStrategistScreen(
                                             color = MaterialTheme.colorScheme.onPrimaryContainer
                                         )
                                     }
+                                    Spacer(modifier = Modifier.width(8.dp))
                                     Surface(
-                                        color = if (strategy.riskLevel == "Alto") MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.secondaryContainer,
+                                        color = if (strategy.riskLevel.equals("Alto", ignoreCase = true)) {
+                                            MaterialTheme.colorScheme.errorContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.secondaryContainer
+                                        },
                                         shape = MaterialTheme.shapes.small
                                     ) {
                                         Text(
                                             text = "Risco: ${strategy.riskLevel}",
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                             style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (strategy.riskLevel.equals("Alto", ignoreCase = true)) {
+                                                MaterialTheme.colorScheme.onErrorContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSecondaryContainer
+                                            }
                                         )
                                     }
                                 }
@@ -277,37 +296,111 @@ fun AiStrategistScreen(
 
                                 HorizontalDivider()
 
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Column {
-                                        Text(text = "Tipo / Strike", style = MaterialTheme.typography.labelSmall)
-                                        Text(text = "${strategy.optionType} • R$ %.2f".format(strategy.strikePrice), fontWeight = FontWeight.SemiBold)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = "Ação / Preço Ref.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = "${strategy.optionType} • ${formatBrl(strategy.strikePrice)}",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
                                     }
-                                    Column {
-                                        Text(text = "Vencimento", style = MaterialTheme.typography.labelSmall)
-                                        Text(text = strategy.expiration, fontWeight = FontWeight.SemiBold)
-                                    }
-                                    Column(horizontalAlignment = Alignment.End) {
-                                        Text(text = "Custo / Crédito", style = MaterialTheme.typography.labelSmall)
-                                        Text(text = strategy.estimatedCostOrCredit, fontWeight = FontWeight.SemiBold)
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        horizontalAlignment = Alignment.End,
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = "Prazo Estimado",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = strategy.expiration,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            textAlign = TextAlign.End
+                                        )
                                     }
                                 }
 
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text(text = "Lucro Máx: ${strategy.maxGain}", style = MaterialTheme.typography.bodySmall, color = Color(0xFF2E7D32), fontWeight = FontWeight.Bold)
-                                    Text(text = "Prejuízo Máx: ${strategy.maxLoss}", style = MaterialTheme.typography.bodySmall, color = Color(0xFFC62828), fontWeight = FontWeight.Bold)
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    shape = MaterialTheme.shapes.small
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = "Stop / Lote sugerido",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = strategy.estimatedCostOrCredit,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 }
 
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = "Fundamentação Educacional:",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = strategy.educationalRationale,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Surface(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        color = gainBg,
+                                        shape = MaterialTheme.shapes.small
+                                    ) {
+                                        Text(
+                                            text = "Objetivo de Lucro: ${strategy.maxGain}",
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = gainFg,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                    Surface(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        color = lossBg,
+                                        shape = MaterialTheme.shapes.small
+                                    ) {
+                                        Text(
+                                            text = "Risco / Limite de Perda: ${strategy.maxLoss}",
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = lossFg,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = "Explicação Simples:",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = strategy.educationalRationale,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     }

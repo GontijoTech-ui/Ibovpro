@@ -55,8 +55,8 @@ fun MainApp(
                 NavigationBarItem(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
-                    icon = { Icon(Icons.Default.AutoAwesome, contentDescription = "IA Opções") },
-                    label = { Text("IA Opções", maxLines = 1) }
+                    icon = { Icon(Icons.Default.AutoAwesome, contentDescription = "IA Ações") },
+                    label = { Text("IA Ações", maxLines = 1) }
                 )
                 NavigationBarItem(
                     selected = selectedTab == 3,
