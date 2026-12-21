@@ -3,11 +3,14 @@ package com.example.ui.ai
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
+import com.example.data.lastAppCheckInitStatus
 import com.example.data.model.OptionsStrategyResponse
 import com.example.data.model.StrategyItem
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
+import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.Schema
@@ -25,9 +28,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.IOException
+import kotlin.coroutines.resume
 
 private const val TAG = "AiStrategistViewModel"
 private const val PRIMARY_TIMEOUT_MS = 25_000L
@@ -95,6 +101,31 @@ class AiStrategistViewModel : ViewModel() {
 
     private val _uiState = MutableStateFlow<AiUiState>(AiUiState.Idle)
     val uiState: StateFlow<AiUiState> = _uiState.asStateFlow()
+
+    private suspend fun probeAppCheckTokenStatus(): String {
+        val result = withTimeoutOrNull(8_000L) {
+            suspendCancellableCoroutine<String> { cont ->
+                try {
+                    FirebaseAppCheck.getInstance().getAppCheckToken(false)
+                        .addOnSuccessListener { token ->
+                            if (cont.isActive) {
+                                cont.resume("Token local obtido (len=${token.token.length}, exp=${token.expireTimeMillis})")
+                            }
+                        }
+                        .addOnFailureListener { err ->
+                            if (cont.isActive) {
+                                cont.resume("Falha ao obter token: ${extractDiagnosticMessage(err)}")
+                            }
+                        }
+                } catch (err: Exception) {
+                    if (cont.isActive) {
+                        cont.resume("Exceção ao consultar token: ${extractDiagnosticMessage(err)}")
+                    }
+                }
+            }
+        }
+        return result ?: "Timeout (8s) ao obter token App Check"
+    }
 
     private fun extractDiagnosticMessage(e: Throwable): String {
         val cause = e.cause
@@ -254,10 +285,11 @@ class AiStrategistViewModel : ViewModel() {
                 val diagnostic = extractDiagnosticMessage(e)
                 Log.e(TAG, "AI generation failed: $diagnostic", e)
                 val userMessage = if ("app check" in diagnostic.lowercase()) {
-                    "Falha na verificação de segurança (Firebase App Check): token inválido para esta instalação. " +
-                        "Isso costuma ocorrer em APKs instalados fora do AI Studio (por exemplo, gerados no GitHub Actions " +
-                        "com uma chave de assinatura temporária diferente da registrada no projeto). " +
-                        "Detalhe técnico: $diagnostic"
+                    val tokenProbe = probeAppCheckTokenStatus()
+                    "Falha na verificação de segurança (Firebase App Check).\n\n" +
+                        "Erro: $diagnostic\n" +
+                        "Modo: debug=${BuildConfig.DEBUG} | $lastAppCheckInitStatus\n" +
+                        "Diagnóstico do token: $tokenProbe"
                 } else {
                     "Falha ao consultar a IA: $diagnostic"
                 }
