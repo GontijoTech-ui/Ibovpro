@@ -4,6 +4,11 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Nome da tag da Release (opcional; vazio gera automaticamente)'
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -81,15 +86,40 @@ jobs:
           gradle assembleRelease
         fi
 
-    - name: Attach APK to GitHub Release
-      if: github.event_name == 'release'
+    - name: Verify and Publish APK to GitHub Release
       env:
         GH_TOKEN: ${{ github.token }}
       run: |
+        echo "Arquivos encontrados em app/build/outputs/apk:"
+        find app/build/outputs/apk -maxdepth 3 -ls || true
+
         APK_PATH=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
-        if [ -n "$APK_PATH" ]; then
-          gh release upload "${{ github.event.release.tag_name }}" "$APK_PATH" --clobber
-        else
-          echo "No APK found in app/build/outputs/apk/release"
+        if [ -z "$APK_PATH" ]; then
+          echo "ERRO: Nenhum APK encontrado em app/build/outputs/apk/release"
           exit 1
+        fi
+
+        echo "APK encontrado: $APK_PATH"
+        ls -lh "$APK_PATH"
+
+        if [ "${{ github.event_name }}" = "release" ]; then
+          TAG="${{ github.event.release.tag_name }}"
+          echo "Anexando APK na Release existente: $TAG"
+          gh release upload "$TAG" "$APK_PATH" --clobber
+        else
+          TAG="${{ inputs.tag_name }}"
+          if [ -z "$TAG" ]; then
+            TAG="v1.0.${{ github.run_number }}"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Atualizando APK na Release existente: $TAG"
+            gh release upload "$TAG" "$APK_PATH" --clobber
+          else
+            echo "Criando nova Release $TAG com o APK..."
+            gh release create "$TAG" "$APK_PATH" \
+              --target "${{ github.event.repository.default_branch }}" \
+              --title "IbovSmart Pro $TAG" \
+              --notes "Build automático de release gerado pelo GitHub Actions." \
+              --latest
+          fi
         fi
