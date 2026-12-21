@@ -102,29 +102,38 @@ class AiStrategistViewModel : ViewModel() {
     private val _uiState = MutableStateFlow<AiUiState>(AiUiState.Idle)
     val uiState: StateFlow<AiUiState> = _uiState.asStateFlow()
 
-    private suspend fun probeAppCheckTokenStatus(): String {
+    private sealed interface AppCheckProbeResult {
+        data class Ready(val info: String) : AppCheckProbeResult
+        data class Failed(val errorMessage: String) : AppCheckProbeResult
+    }
+
+    private suspend fun probeAppCheckTokenStatus(): AppCheckProbeResult {
         val result = withTimeoutOrNull(8_000L) {
-            suspendCancellableCoroutine<String> { cont ->
+            suspendCancellableCoroutine<AppCheckProbeResult> { cont ->
                 try {
                     FirebaseAppCheck.getInstance().getAppCheckToken(false)
                         .addOnSuccessListener { token ->
                             if (cont.isActive) {
-                                cont.resume("Token local obtido (len=${token.token.length}, exp=${token.expireTimeMillis})")
+                                cont.resume(
+                                    AppCheckProbeResult.Ready(
+                                        "Token obtido (len=${token.token.length}, exp=${token.expireTimeMillis})"
+                                    )
+                                )
                             }
                         }
                         .addOnFailureListener { err ->
                             if (cont.isActive) {
-                                cont.resume("Falha ao obter token: ${extractDiagnosticMessage(err)}")
+                                cont.resume(AppCheckProbeResult.Failed(extractDiagnosticMessage(err)))
                             }
                         }
                 } catch (err: Exception) {
                     if (cont.isActive) {
-                        cont.resume("Exceção ao consultar token: ${extractDiagnosticMessage(err)}")
+                        cont.resume(AppCheckProbeResult.Failed(extractDiagnosticMessage(err)))
                     }
                 }
             }
         }
-        return result ?: "Timeout (8s) ao obter token App Check"
+        return result ?: AppCheckProbeResult.Failed("Timeout (8s) ao obter token App Check")
     }
 
     private fun extractDiagnosticMessage(e: Throwable): String {
@@ -215,6 +224,24 @@ class AiStrategistViewModel : ViewModel() {
         generationJob = viewModelScope.launch {
             _uiState.value = AiUiState.Loading
             try {
+                // Single pre-flight check surfaces the very first App Check error before Firebase AI triggers a retry/cooldown.
+                val appCheckStatus = probeAppCheckTokenStatus()
+                if (appCheckStatus is AppCheckProbeResult.Failed) {
+                    Log.e(TAG, "App Check pre-flight failed: ${appCheckStatus.errorMessage}")
+                    val hint = if ("too many attempts" in appCheckStatus.errorMessage.lowercase()) {
+                        "\n\nDica: o SDK do Firebase bloqueia novas tentativas temporariamente após falhas 400/403. " +
+                            "Faça Forçar parada + Limpar dados no app antes de testar de novo."
+                    } else {
+                        ""
+                    }
+                    _uiState.value = AiUiState.Error(
+                        "Falha na verificação de segurança (Firebase App Check).\n\n" +
+                            "Erro real: ${appCheckStatus.errorMessage}\n" +
+                            "Modo: debug=${BuildConfig.DEBUG} | $lastAppCheckInitStatus$hint"
+                    )
+                    return@launch
+                }
+
                 val prompt = """
                     Atue como um estrategista financeiro sênior especializado no mercado de opções da B3 (Ibovespa).
                     Analise o ativo $ticker ($companyName), cotado a R$ $currentPrice com volatilidade implícita de $volatility%.
@@ -285,11 +312,9 @@ class AiStrategistViewModel : ViewModel() {
                 val diagnostic = extractDiagnosticMessage(e)
                 Log.e(TAG, "AI generation failed: $diagnostic", e)
                 val userMessage = if ("app check" in diagnostic.lowercase()) {
-                    val tokenProbe = probeAppCheckTokenStatus()
                     "Falha na verificação de segurança (Firebase App Check).\n\n" +
-                        "Erro: $diagnostic\n" +
-                        "Modo: debug=${BuildConfig.DEBUG} | $lastAppCheckInitStatus\n" +
-                        "Diagnóstico do token: $tokenProbe"
+                        "Erro servidor: $diagnostic\n" +
+                        "Modo: debug=${BuildConfig.DEBUG} | $lastAppCheckInitStatus"
                 } else {
                     "Falha ao consultar a IA: $diagnostic"
                 }
